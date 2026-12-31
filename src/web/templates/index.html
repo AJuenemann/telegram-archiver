@@ -795,17 +795,36 @@
             background: rgba(0, 0, 0, 0.15);
         }
         .tg-spoiler {
-            filter: blur(4px);
             cursor: pointer;
             border-radius: 3px;
             transition: filter 0.15s ease;
+        }
+        .tg-spoiler-content {
+            filter: blur(4px);
             -webkit-user-select: none;
             user-select: none;
         }
-        .tg-spoiler-revealed {
+        .tg-spoiler-hint {
+            display: inline-block;
+            margin-left: 0.35em;
+            padding: 0 0.35em;
+            border-radius: 0.25em;
+            background: rgb(var(--tg-n700));
+            color: rgb(var(--tg-accent-soft));
+            font-size: 0.75em;
+            white-space: nowrap;
+        }
+        .tg-spoiler:focus-visible {
+            outline: 2px solid rgb(var(--tg-accent-soft));
+            outline-offset: 2px;
+        }
+        .tg-spoiler-revealed .tg-spoiler-content {
             filter: none;
             -webkit-user-select: text;
             user-select: text;
+        }
+        .tg-spoiler-revealed .tg-spoiler-hint {
+            display: none;
         }
         .tg-mention {
             color: rgb(var(--tg-accent-soft));
@@ -2582,6 +2601,17 @@
                         </dd>
                     </div>
                 </dl>
+                <div v-if="statusData" class="mt-5 border-t border-tg-n700 pt-4 flex items-center justify-between gap-3">
+                    <div class="text-sm">
+                        <div class="font-medium text-tg-ink">One-time backup</div>
+                        <div class="text-xs text-tg-muted">Runs through the active scheduler.</div>
+                    </div>
+                    <button type="button" @click="requestManualBackup"
+                        :disabled="manualBackupSubmitting || !statusData.scheduler_active || statusData.backup.in_progress || statusData.backup.manual_requested"
+                        class="rounded-lg px-3 py-2 text-sm font-medium bg-tg-accent-strong text-tg-on-accent hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed">
+                        {{ manualBackupSubmitting ? 'Queueing…' : statusData.backup.in_progress ? 'Backup running' : statusData.backup.manual_requested ? 'Queued' : statusData.scheduler_active ? 'Sync now' : 'Scheduler offline' }}
+                    </button>
+                </div>
             </section>
         </div>
 
@@ -4683,6 +4713,7 @@
                 const showStatusPanel = ref(false)
                 const statusData = ref(null)
                 const statusLoading = ref(false)
+                const manualBackupSubmitting = ref(false)
 
                 const openStatusPanel = async () => {
                     showStatusPanel.value = true
@@ -4694,6 +4725,25 @@
                         statusData.value = null
                     } finally {
                         statusLoading.value = false
+                    }
+                }
+                const requestManualBackup = async () => {
+                    if (manualBackupSubmitting.value || !statusData.value?.scheduler_active ||
+                        statusData.value.backup.in_progress || statusData.value.backup.manual_requested) return
+                    manualBackupSubmitting.value = true
+                    try {
+                        const response = await fetch('/api/admin/backup', {
+                            method: 'POST',
+                            credentials: 'same-origin'
+                        })
+                        const data = await response.json().catch(() => ({}))
+                        if (!response.ok) throw new Error(data.detail || 'Could not queue backup')
+                        statusData.value.backup.manual_requested = true
+                        showToast('Backup queued')
+                    } catch (error) {
+                        showToast(error instanceof Error ? error.message : 'Could not queue backup')
+                    } finally {
+                        manualBackupSubmitting.value = false
                     }
                 }
                 const formatStatusDate = (iso) => {
@@ -5392,6 +5442,7 @@
                     if (spoiler.classList.contains('tg-spoiler-revealed')) return
                     event.preventDefault()
                     spoiler.classList.add('tg-spoiler-revealed')
+                    spoiler.setAttribute('aria-pressed', 'true')
                 }
                 document.addEventListener('click', toggleSpoiler)
                 document.addEventListener('keydown', (event) => {
@@ -8483,7 +8534,7 @@
                         case 'code': return `<code class="tg-code">${inner}</code>`
                         case 'pre': return `<pre class="tg-pre"><code>${inner}</code></pre>`
                         case 'blockquote': return `<blockquote class="tg-blockquote">${inner}</blockquote>`
-                        case 'spoiler': return `<span class="tg-spoiler" role="button" tabindex="0" aria-label="Spoiler, activate to reveal">${inner}</span>`
+                        case 'spoiler': return `<span class="tg-spoiler" role="button" tabindex="0" aria-label="Spoiler, activate to reveal" aria-pressed="false"><span class="tg-spoiler-content">${inner}</span><span class="tg-spoiler-hint">Click to reveal</span></span>`
                         case 'text_url': {
                             const url = safeEntityUrl(node.url)
                             return url ? `<a href="${escapeUrlForAttr(url)}" target="_blank" rel="noopener noreferrer">${inner}</a>` : inner
@@ -10377,6 +10428,8 @@
                     statusData,
                     statusLoading,
                     openStatusPanel,
+                    manualBackupSubmitting,
+                    requestManualBackup,
                     formatStatusDate,
                     formatStatusSize,
                     showAllChats,

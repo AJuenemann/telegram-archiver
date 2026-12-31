@@ -98,13 +98,16 @@ assert.equal(
     )
 
 
-def test_spoiler_is_one_span_and_blurred_by_default() -> None:
-    """One spoiler entity produces ONE reveal target, not per-segment shards."""
+def test_spoiler_is_blurred_by_default_with_visible_reveal_hint() -> None:
+    """A spoiler has one reveal target and an explicit, unblurred reveal hint."""
     _run_renderer_asserts(
         """
 const html = R('el secreto grande', [{type: 'spoiler', offset: 3, length: 14}])
-assert.equal((html.match(/tg-spoiler/g) || []).length, 1, html)
+assert.equal((html.match(/class="tg-spoiler"/g) || []).length, 1, html)
 assert.ok(html.includes('role="button"'), html)
+assert.ok(html.includes('aria-pressed="false"'), html)
+assert.ok(html.includes('class="tg-spoiler-content">secreto grande</span>'), html)
+assert.ok(html.includes('class="tg-spoiler-hint">Click to reveal</span>'), html)
 assert.ok(!html.includes('tg-spoiler-revealed'), html)
 """
     )
@@ -193,17 +196,24 @@ def test_spoiler_reveal_does_not_hijack_revealed_links() -> None:
             """
 const mkEvent = (revealed) => {
     const cls = new Set(revealed ? ['tg-spoiler', 'tg-spoiler-revealed'] : ['tg-spoiler'])
-    const spoiler = { classList: { contains: (c) => cls.has(c), add: (c) => cls.add(c) } }
+    const attrs = new Map([['aria-pressed', 'false']])
+    const spoiler = {
+        classList: { contains: (c) => cls.has(c), add: (c) => cls.add(c) },
+        setAttribute: (name, value) => attrs.set(name, value),
+        getAttribute: (name) => attrs.get(name),
+    }
     let prevented = false
     return {
         ev: { target: { closest: (sel) => sel === '.tg-spoiler' ? spoiler : null }, preventDefault: () => { prevented = true } },
         cls,
+        spoiler,
         wasPrevented: () => prevented,
     }
 }
 const concealed = mkEvent(false)
 toggleSpoiler(concealed.ev)
 assert.ok(concealed.cls.has('tg-spoiler-revealed'))
+assert.equal(concealed.spoiler.getAttribute('aria-pressed'), 'true')
 assert.ok(concealed.wasPrevented())
 const revealed = mkEvent(true)
 toggleSpoiler(revealed.ev)

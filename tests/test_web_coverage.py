@@ -2318,6 +2318,8 @@ class TestOperatorStatus(_MasterTestBase):
             return {
                 "last_backup_time": "2026-08-22T06:00:00Z",
                 "backup_in_progress": "0",
+                "backup_scheduler_heartbeat": str(time.time()),
+                "manual_backup_requested": "0",
                 "stats_calculated_at": "2026-08-22T03:00:00",
                 "listener_active_since_account_2": "2026-08-22T05:00:00",
             }.get(key)
@@ -2335,7 +2337,12 @@ class TestOperatorStatus(_MasterTestBase):
 
         assert resp.status_code == 200, resp.text
         payload = resp.json()
-        assert payload["backup"] == {"last_run": "2026-08-22T06:00:00Z", "in_progress": False}
+        assert payload["backup"] == {
+            "last_run": "2026-08-22T06:00:00Z",
+            "in_progress": False,
+            "manual_requested": False,
+        }
+        assert payload["scheduler_active"] is True
         assert payload["listeners"] == [
             {"account_id": 1, "active": False, "active_since": None},
             {"account_id": 2, "active": True, "active_since": "2026-08-22T05:00:00"},
@@ -2361,6 +2368,7 @@ class TestOperatorStatus(_MasterTestBase):
         assert resp.status_code == 200, resp.text
         payload = resp.json()
         assert [entry["account_id"] for entry in payload["listeners"]] == [1]
+        assert payload["scheduler_active"] is False
         assert payload["database"] == {"backend": "postgresql", "size_bytes": None}
 
     async def test_status_failure_maps_to_500_and_connection_loss_to_503(self):
@@ -2376,3 +2384,63 @@ class TestOperatorStatus(_MasterTestBase):
         async with self._client() as client:
             resp = await client.get("/api/status")
         assert resp.status_code == 503
+
+
+@_skip_unless_web
+class TestManualBackupEndpoint(_MasterTestBase):
+    """POST /api/admin/backup queues work on the live scheduler."""
+
+    async def test_request_queues_manual_backup(self):
+        async def fake_metadata(key):
+            return str(time.time()) if key == "backup_scheduler_heartbeat" else "0"
+
+        self.mock_db.get_metadata = AsyncMock(side_effect=fake_metadata)
+
+        async with self._client() as client:
+            response = await client.post("/api/admin/backup")
+
+        assert response.status_code == 202, response.text
+        assert response.json() == {"queued": True}
+        self.mock_db.set_metadata.assert_awaited_once_with("manual_backup_requested", "queued")
+        self.mock_db.create_audit_log.assert_awaited_once()
+
+    async def test_request_rejects_without_a_running_scheduler(self):
+        self.mock_db.get_metadata = AsyncMock(return_value=None)
+
+        async with self._client() as client:
+            response = await client.post("/api/admin/backup")
+
+        assert response.status_code == 503
+        self.mock_db.set_metadata.assert_not_awaited()
+
+    async def test_request_rejects_when_backup_is_running(self):
+        async def fake_metadata(key):
+            if key == "backup_scheduler_heartbeat":
+                return str(time.time())
+            if key == "backup_in_progress":
+                return "1"
+            return "0"
+
+        self.mock_db.get_metadata = AsyncMock(side_effect=fake_metadata)
+
+        async with self._client() as client:
+            response = await client.post("/api/admin/backup")
+
+        assert response.status_code == 409
+        self.mock_db.set_metadata.assert_not_awaited()
+
+    async def test_request_rejects_duplicate_queued_backup(self):
+        async def fake_metadata(key):
+            if key == "backup_scheduler_heartbeat":
+                return str(time.time())
+            if key == "manual_backup_requested":
+                return "queued"
+            return "0"
+
+        self.mock_db.get_metadata = AsyncMock(side_effect=fake_metadata)
+
+        async with self._client() as client:
+            response = await client.post("/api/admin/backup")
+
+        assert response.status_code == 409
+        self.mock_db.set_metadata.assert_not_awaited()

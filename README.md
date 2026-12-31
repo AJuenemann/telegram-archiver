@@ -778,7 +778,8 @@ docker compose exec telegram-backup python -m src export -o backup.json
 # Export date range
 docker compose exec telegram-backup python -m src export -o backup.json -s 2024-01-01 -e 2024-12-31
 
-# Manual backup run (one-time)
+# Manual backup run (one-time; use the viewer's Admin status panel to queue
+# a run on the active scheduler instead)
 docker compose exec telegram-backup python -m src backup
 
 # Re-authenticate (if session expires)
@@ -793,6 +794,10 @@ docker compose exec telegram-backup python -m src backfill-topics -c -1001234567
 # Detect and fill message gaps left by failed backups
 docker compose exec telegram-backup python -m src fill-gaps
 ```
+
+The Admin status panel's **Sync now** button queues a one-time backup on the
+running scheduler, reusing its Telegram connection. Avoid running the CLI
+backup command at the same time; it runs in a separate process.
 
 > **Imported forum chats and topics.** Telegram Desktop exports (HTML *and*
 > JSON) carry no forum-topic metadata, so imported forum messages all land in

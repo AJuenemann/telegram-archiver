@@ -75,6 +75,8 @@ class BackupScheduler:
         self.scheduler = AsyncIOScheduler()
         self.running = False
         self._backup_lock = asyncio.Lock()
+        self._control_db = None
+        self._manual_backup_task: asyncio.Task | None = None
         # Serializes account-row resolution: the sweep, a listener start and the
         # initial backup can all call it concurrently, and accounts has no
         # DB-level unique on telegram_user_id, so two interleaved misses would
@@ -199,7 +201,7 @@ class BackupScheduler:
 
         return gap_fill_ok
 
-    async def _run_backup_job(self):
+    async def _run_backup_job(self, *, manual: bool = False):
         """
         Wrapper for backup job that handles errors.
 
@@ -208,12 +210,16 @@ class BackupScheduler:
         swept sequentially, in config order.
         """
         if self._backup_lock.locked():
-            logger.warning("Skipping scheduled backup because another backup is already running")
+            run_type = "manual" if manual else "scheduled"
+            logger.warning(f"Skipping {run_type} backup because another backup is already running")
             return
 
         async with self._backup_lock:
             try:
-                logger.info("Scheduled backup starting...")
+                if manual and self._control_db is not None:
+                    await self._control_db.set_metadata("manual_backup_requested", "running")
+                run_type = "Manual" if manual else "Scheduled"
+                logger.info(f"{run_type} backup starting...")
 
                 gap_fill_ok = True
                 failed = 0
@@ -231,14 +237,31 @@ class BackupScheduler:
                         logger.error(f"account {entry.account.index} failed: {type(e).__name__}")
 
                 if failed:
-                    logger.warning(f"Scheduled backup completed, but {failed} account(s) failed")
+                    logger.warning(f"{run_type} backup completed, but {failed} account(s) failed")
                 elif gap_fill_ok:
-                    logger.info("Scheduled backup completed successfully")
+                    logger.info(f"{run_type} backup completed successfully")
                 else:
-                    logger.warning("Scheduled backup completed, but gap-fill had errors")
+                    logger.warning(f"{run_type} backup completed, but gap-fill had errors")
 
             except Exception as e:
-                logger.error(f"Scheduled backup failed: {e}", exc_info=True)
+                run_type = "Manual" if manual else "Scheduled"
+                logger.error(f"{run_type} backup failed: {e}", exc_info=True)
+            finally:
+                if manual and self._control_db is not None:
+                    try:
+                        await self._control_db.set_metadata("manual_backup_requested", "0")
+                    except Exception as e:
+                        logger.error(f"Could not clear manual backup request: {type(e).__name__}")
+
+    async def _check_manual_backup_request(self) -> None:
+        """Queue a requested backup on this process's shared Telegram clients."""
+        if self._control_db is None or self._backup_lock.locked():
+            return
+        if await self._control_db.get_metadata("manual_backup_requested") != "queued":
+            return
+        if self._manual_backup_task is not None and not self._manual_backup_task.done():
+            return
+        self._manual_backup_task = asyncio.create_task(self._run_backup_job(manual=True))
 
     def start(self):
         """Start the scheduler."""
@@ -504,6 +527,11 @@ class BackupScheduler:
                     fh.write(str(int(time.time())))
             except OSError as e:
                 logger.warning(f"Could not write heartbeat: {type(e).__name__}")
+            if self._control_db is not None:
+                try:
+                    await self._control_db.set_metadata("backup_scheduler_heartbeat", str(time.time()))
+                except Exception as e:
+                    logger.warning(f"Could not update scheduler heartbeat: {type(e).__name__}")
             await asyncio.sleep(30)
 
     async def run_forever(self):
@@ -543,6 +571,13 @@ class BackupScheduler:
         try:
             # Establish shared connections
             await self._connect()
+
+            from .db import create_adapter
+
+            self._control_db = await create_adapter()
+            if await self._control_db.get_metadata("manual_backup_requested") == "running":
+                await self._control_db.set_metadata("manual_backup_requested", "0")
+            await self._control_db.set_metadata("backup_scheduler_heartbeat", str(time.time()))
 
             # Start scheduler
             self.start()
@@ -597,6 +632,11 @@ class BackupScheduler:
                         await asyncio.sleep(5)  # Brief pause before restart
                         await self._start_listener()
 
+                    try:
+                        await self._check_manual_backup_request()
+                    except Exception as e:
+                        logger.error(f"Manual backup request check failed: {type(e).__name__}")
+
             except KeyboardInterrupt:
                 logger.info("Keyboard interrupt received")
         except asyncio.CancelledError:
@@ -617,10 +657,26 @@ class BackupScheduler:
                 self.stop()
             except Exception as e:
                 logger.warning(f"Scheduler stop failed: {type(e).__name__}")
+            if self._control_db is not None:
+                try:
+                    await self._control_db.set_metadata("backup_scheduler_heartbeat", "0")
+                except Exception as e:
+                    logger.warning(f"Could not clear scheduler heartbeat: {type(e).__name__}")
+            if self._manual_backup_task is not None and not self._manual_backup_task.done():
+                try:
+                    await self._manual_backup_task
+                except Exception as e:
+                    logger.warning(f"Manual backup teardown failed: {type(e).__name__}")
             try:
                 await self._disconnect()
             except Exception as e:
                 logger.warning(f"Disconnect failed: {type(e).__name__}")
+            if self._control_db is not None:
+                try:
+                    await self._control_db.close()
+                except Exception as e:
+                    logger.warning(f"Control database teardown failed: {type(e).__name__}")
+                self._control_db = None
             # Removing a loop handler restores SIG_DFL, so this runs LAST:
             # a second signal during the steps above stays a logged no-op
             # (idempotent _request_shutdown) instead of an instant kill.
