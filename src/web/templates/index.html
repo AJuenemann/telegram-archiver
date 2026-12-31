@@ -795,17 +795,36 @@
             background: rgba(0, 0, 0, 0.15);
         }
         .tg-spoiler {
-            filter: blur(4px);
             cursor: pointer;
             border-radius: 3px;
             transition: filter 0.15s ease;
+        }
+        .tg-spoiler-content {
+            filter: blur(4px);
             -webkit-user-select: none;
             user-select: none;
         }
-        .tg-spoiler-revealed {
+        .tg-spoiler-hint {
+            display: inline-block;
+            margin-left: 0.35em;
+            padding: 0 0.35em;
+            border-radius: 0.25em;
+            background: rgb(var(--tg-n700));
+            color: rgb(var(--tg-accent-soft));
+            font-size: 0.75em;
+            white-space: nowrap;
+        }
+        .tg-spoiler:focus-visible {
+            outline: 2px solid rgb(var(--tg-accent-soft));
+            outline-offset: 2px;
+        }
+        .tg-spoiler-revealed .tg-spoiler-content {
             filter: none;
             -webkit-user-select: text;
             user-select: text;
+        }
+        .tg-spoiler-revealed .tg-spoiler-hint {
+            display: none;
         }
         .tg-mention {
             color: rgb(var(--tg-accent-soft));
@@ -5423,6 +5442,7 @@
                     if (spoiler.classList.contains('tg-spoiler-revealed')) return
                     event.preventDefault()
                     spoiler.classList.add('tg-spoiler-revealed')
+                    spoiler.setAttribute('aria-pressed', 'true')
                 }
                 document.addEventListener('click', toggleSpoiler)
                 document.addEventListener('keydown', (event) => {
@@ -8514,7 +8534,7 @@
                         case 'code': return `<code class="tg-code">${inner}</code>`
                         case 'pre': return `<pre class="tg-pre"><code>${inner}</code></pre>`
                         case 'blockquote': return `<blockquote class="tg-blockquote">${inner}</blockquote>`
-                        case 'spoiler': return `<span class="tg-spoiler" role="button" tabindex="0" aria-label="Spoiler, activate to reveal">${inner}</span>`
+                        case 'spoiler': return `<span class="tg-spoiler" role="button" tabindex="0" aria-label="Spoiler, activate to reveal" aria-pressed="false"><span class="tg-spoiler-content">${inner}</span><span class="tg-spoiler-hint">Click to reveal</span></span>`
                         case 'text_url': {
                             const url = safeEntityUrl(node.url)
                             return url ? `<a href="${escapeUrlForAttr(url)}" target="_blank" rel="noopener noreferrer">${inner}</a>` : inner
