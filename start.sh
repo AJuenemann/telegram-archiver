@@ -9,10 +9,16 @@ PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$PROJECT_DIR"
 
 ENV_FILE="$PROJECT_DIR/.env"
-VIEWER_PORT="8000"
+VIEWER_PORT="8081"
 if [[ -f "$ENV_FILE" ]]; then
-    port_from_env="$(grep -E '^VIEWER_PORT=' "$ENV_FILE" | tail -n1 | cut -d= -f2-)"
-    [[ -n "$port_from_env" ]] && VIEWER_PORT="$port_from_env"
+    host_port="$(grep -E '^VIEWER_HOST_PORT=' "$ENV_FILE" | tail -n1 | cut -d= -f2-)"
+    legacy_port="$(grep -E '^VIEWER_PORT=' "$ENV_FILE" | tail -n1 | cut -d= -f2-)"
+    if [[ -n "$host_port" ]]; then
+        VIEWER_PORT="$host_port"
+    elif [[ -n "$legacy_port" ]]; then
+        VIEWER_PORT="$legacy_port"
+        export VIEWER_HOST_PORT="$legacy_port"
+    fi
 fi
 
 VIEWER_URL="http://127.0.0.1:${VIEWER_PORT}"
@@ -20,7 +26,13 @@ VIEWER_URL="http://127.0.0.1:${VIEWER_PORT}"
 log() { printf '[start] %s\n' "$1"; }
 
 port_pids() {
-    lsof -ti "tcp:${VIEWER_PORT}" -sTCP:LISTEN 2>/dev/null || true
+    local pids
+    pids="$(lsof -ti "tcp:${VIEWER_PORT}" -sTCP:LISTEN 2>/dev/null || true)"
+    if [[ -n "$pids" ]]; then
+        printf '%s\n' "$pids"
+    else
+        docker ps --format '{{.Names}}' --filter "publish=${VIEWER_PORT}" 2>/dev/null || true
+    fi
 }
 
 is_our_container_on_port() {
@@ -29,9 +41,13 @@ is_our_container_on_port() {
     # previous run of this project, not some unrelated host process.
     local pid cmd
     for pid in $(port_pids); do
+        case "$pid" in
+            telegram-viewer|telegram-backup|*-telegram-viewer-*|*-telegram-backup-* ) continue ;;
+        esac
         cmd="$(ps -o comm= -p "$pid" 2>/dev/null || true)"
         case "$cmd" in
             *docker-proxy*|*com.docker.backend*|*com.docker*) continue ;;
+            telegram-viewer|fix-start-stale-browser-telegram-viewer-*|telegram-archiver-telegram-viewer-*|*-telegram-viewer-*) continue ;;
             *) return 1 ;;
         esac
     done
@@ -50,6 +66,19 @@ if [[ -n "$(port_pids)" ]]; then
         exit 1
     fi
 fi
+
+# Fixed names from older releases can conflict with project-scoped names
+# used by worktrees and by newer Compose configurations.
+for legacy_name in telegram-backup telegram-viewer; do
+    if docker ps -a --format '{{.Names}}' | grep -Fxq "$legacy_name"; then
+        legacy_image="$(docker inspect --format '{{.Config.Image}}' "$legacy_name" 2>/dev/null || true)"
+        case "$legacy_image" in
+            drumsergio/telegram-archive* )
+                docker rm -f "$legacy_name" >/dev/null 2>&1 || true
+                ;;
+        esac
+    fi
+done
 
 log "Building and starting containers..."
 docker compose up -d --build

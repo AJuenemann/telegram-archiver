@@ -7,7 +7,6 @@ services:
       context: .
       dockerfile: Dockerfile
     image: drumsergio/telegram-archive:8.11.2
-    container_name: telegram-backup
     restart: unless-stopped
     # A stop during a long sweep needs time to finish in-flight writes and
     # disconnect cleanly; without this docker waits 10s then SIGKILLs.
@@ -204,7 +203,6 @@ services:
       context: .
       dockerfile: Dockerfile.viewer
     image: drumsergio/telegram-archive-viewer:8.11.2
-    container_name: telegram-viewer
     restart: unless-stopped
     # A stop during a long sweep needs time to finish in-flight writes and
     # disconnect cleanly; without this docker waits 10s then SIGKILLs.

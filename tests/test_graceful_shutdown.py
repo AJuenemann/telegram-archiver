@@ -124,6 +124,20 @@ class TestOpsWiring:
         assert "docker compose up -d --force-recreate telegram-viewer" in readme
         assert "# VIEWER_HOST_PORT=8081" in env_example
 
+    def test_start_and_stop_scripts_use_the_published_host_port(self):
+        start = (REPO / "start.sh").read_text()
+        stop = (REPO / "stop.sh").read_text()
+        assert 'VIEWER_PORT="8081"' in start
+        assert "VIEWER_HOST_PORT=" in start
+        assert "legacy_port" in start
+        assert "VIEWER_HOST_PORT=" in stop
+        assert "legacy_port" in stop
+
+    def test_compose_does_not_use_fixed_container_names(self):
+        compose = (REPO / "docker-compose.yml").read_text()
+        assert "container_name: telegram-backup" not in compose
+        assert "container_name: telegram-viewer" not in compose
+
     def test_run_forever_registers_loop_signal_handlers(self):
         src = (REPO / "src" / "scheduler.py").read_text()
         assert "loop.add_signal_handler(signum, self._request_shutdown, main_task, signum)" in src
