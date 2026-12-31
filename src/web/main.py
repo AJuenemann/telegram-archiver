@@ -3202,11 +3202,18 @@ async def get_operator_status(user: UserContext = Depends(require_master)):
     timestamps only — never ids, titles or content.
     """
     try:
+        scheduler_heartbeat = await db.get_metadata("backup_scheduler_heartbeat")
+        try:
+            scheduler_active = scheduler_heartbeat is not None and 0 <= time.time() - float(scheduler_heartbeat) <= 90
+        except TypeError, ValueError:
+            scheduler_active = False
         payload: dict = {
             "backup": {
                 "last_run": await db.get_metadata("last_backup_time"),
                 "in_progress": (await db.get_metadata("backup_in_progress")) == "1",
+                "manual_requested": await db.get_metadata("manual_backup_requested") in {"queued", "running"},
             },
+            "scheduler_active": scheduler_active,
             "stats_calculated_at": await db.get_metadata("stats_calculated_at"),
         }
         try:
@@ -3229,6 +3236,43 @@ async def get_operator_status(user: UserContext = Depends(require_master)):
         if _is_db_connection_error(e):
             raise HTTPException(status_code=503, detail="Database temporarily unavailable")
         raise HTTPException(status_code=500, detail="Internal server error")
+
+
+@app.post("/api/admin/backup", status_code=202)
+async def request_manual_backup(request: Request, user: UserContext = Depends(require_master)):
+    """Queue a one-time backup for the running scheduler."""
+    if not db:
+        raise HTTPException(status_code=503, detail="Database not available")
+
+    try:
+        heartbeat = await db.get_metadata("backup_scheduler_heartbeat")
+        try:
+            scheduler_active = heartbeat is not None and 0 <= time.time() - float(heartbeat) <= 90
+        except TypeError, ValueError:
+            scheduler_active = False
+        if not scheduler_active:
+            raise HTTPException(status_code=503, detail="Backup scheduler is not running")
+        if await db.get_metadata("backup_in_progress") == "1":
+            raise HTTPException(status_code=409, detail="A backup is already running")
+        if await db.get_metadata("manual_backup_requested") in {"queued", "running"}:
+            raise HTTPException(status_code=409, detail="A manual backup is already queued")
+
+        await db.set_metadata("manual_backup_requested", "queued")
+        await db.create_audit_log(
+            username=user.username,
+            role="master",
+            action="manual_backup_requested",
+            endpoint="/api/admin/backup",
+            ip_address=request.client.host if request.client else None,
+        )
+        return {"queued": True}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Could not request manual backup: {type(e).__name__}")
+        if _is_db_connection_error(e):
+            raise HTTPException(status_code=503, detail="Database temporarily unavailable")
+        raise HTTPException(status_code=500, detail="Unable to queue backup")
 
 
 @app.post("/api/stats/refresh")

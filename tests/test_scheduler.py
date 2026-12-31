@@ -1212,3 +1212,40 @@ class TestSchedulerMainLogging:
 
             MockBS.assert_called_once_with(mock_config)
             mock_scheduler_instance.run_forever.assert_called_once()
+
+
+class TestManualBackupRequest:
+    """Tests for manual backup requests consumed by the live scheduler."""
+
+    async def test_queued_request_runs_and_is_cleared(self):
+        with patch("src.scheduler.signal.signal"):
+            from src.scheduler import BackupScheduler
+
+            scheduler = BackupScheduler(MagicMock())
+            scheduler._control_db = AsyncMock()
+            scheduler._control_db.get_metadata = AsyncMock(return_value="queued")
+
+            await scheduler._check_manual_backup_request()
+            await scheduler._manual_backup_task
+
+            scheduler._control_db.get_metadata.assert_awaited_once_with("manual_backup_requested")
+            assert [call.args for call in scheduler._control_db.set_metadata.await_args_list] == [
+                ("manual_backup_requested", "running"),
+                ("manual_backup_requested", "0"),
+            ]
+
+    async def test_queued_request_waits_for_current_backup(self):
+        with patch("src.scheduler.signal.signal"):
+            from src.scheduler import BackupScheduler
+
+            scheduler = BackupScheduler(MagicMock())
+            scheduler._control_db = AsyncMock()
+
+            await scheduler._backup_lock.acquire()
+            try:
+                await scheduler._check_manual_backup_request()
+            finally:
+                scheduler._backup_lock.release()
+
+            scheduler._control_db.get_metadata.assert_not_awaited()
+            assert scheduler._manual_backup_task is None
