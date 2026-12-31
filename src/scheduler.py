@@ -214,6 +214,7 @@ class BackupScheduler:
             logger.warning(f"Skipping {run_type} backup because another backup is already running")
             return
 
+        manual_status = "interrupted"
         async with self._backup_lock:
             try:
                 if manual and self._control_db is not None:
@@ -238,20 +239,24 @@ class BackupScheduler:
 
                 if failed:
                     logger.warning(f"{run_type} backup completed, but {failed} account(s) failed")
+                    manual_status = "completed_with_warnings"
                 elif gap_fill_ok:
                     logger.info(f"{run_type} backup completed successfully")
+                    manual_status = "completed"
                 else:
                     logger.warning(f"{run_type} backup completed, but gap-fill had errors")
+                    manual_status = "completed_with_warnings"
 
             except Exception as e:
                 run_type = "Manual" if manual else "Scheduled"
                 logger.error(f"{run_type} backup failed: {e}", exc_info=True)
+                manual_status = "failed"
             finally:
                 if manual and self._control_db is not None:
                     try:
-                        await self._control_db.set_metadata("manual_backup_requested", "0")
+                        await self._control_db.set_metadata("manual_backup_requested", manual_status)
                     except Exception as e:
-                        logger.error(f"Could not clear manual backup request: {type(e).__name__}")
+                        logger.error(f"Could not save manual backup result: {type(e).__name__}")
 
     async def _check_manual_backup_request(self) -> None:
         """Queue a requested backup on this process's shared Telegram clients."""
@@ -576,7 +581,7 @@ class BackupScheduler:
 
             self._control_db = await create_adapter()
             if await self._control_db.get_metadata("manual_backup_requested") == "running":
-                await self._control_db.set_metadata("manual_backup_requested", "0")
+                await self._control_db.set_metadata("manual_backup_requested", "interrupted")
             await self._control_db.set_metadata("backup_scheduler_heartbeat", str(time.time()))
 
             # Start scheduler

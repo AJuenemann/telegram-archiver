@@ -2319,7 +2319,7 @@ class TestOperatorStatus(_MasterTestBase):
                 "last_backup_time": "2026-08-22T06:00:00Z",
                 "backup_in_progress": "0",
                 "backup_scheduler_heartbeat": str(time.time()),
-                "manual_backup_requested": "0",
+                "manual_backup_requested": "completed",
                 "stats_calculated_at": "2026-08-22T03:00:00",
                 "listener_active_since_account_2": "2026-08-22T05:00:00",
             }.get(key)
@@ -2341,6 +2341,7 @@ class TestOperatorStatus(_MasterTestBase):
             "last_run": "2026-08-22T06:00:00Z",
             "in_progress": False,
             "manual_requested": False,
+            "manual_status": "completed",
         }
         assert payload["scheduler_active"] is True
         assert payload["listeners"] == [

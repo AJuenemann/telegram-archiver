@@ -2548,12 +2548,12 @@
         <!-- Operator Status Modal (master only) -->
         <div v-if="showStatusPanel"
             class="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center overflow-y-auto p-4"
-            @click.self="showStatusPanel = false">
+            @click.self="closeStatusPanel">
             <section role="dialog" aria-modal="true" aria-labelledby="status-panel-title"
                 class="my-auto bg-tg-sidebar rounded-2xl shadow-2xl p-6 w-full max-w-md border border-tg-n700">
                 <div class="flex items-center justify-between mb-4">
                     <h3 id="status-panel-title" class="text-xl font-bold text-tg-ink">Archive Status</h3>
-                    <button type="button" @click="showStatusPanel = false" aria-label="Close status panel"
+                    <button type="button" @click="closeStatusPanel" aria-label="Close status panel"
                         class="text-tg-n400 hover:text-tg-ink transition p-1 focus:outline-none focus:ring-2 focus:ring-tg-accent-soft rounded">
                         <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
@@ -2612,6 +2612,18 @@
                         {{ manualBackupSubmitting ? 'Queueing…' : statusData.backup.in_progress ? 'Backup running' : statusData.backup.manual_requested ? 'Queued' : statusData.scheduler_active ? 'Sync now' : 'Scheduler offline' }}
                     </button>
                 </div>
+                <div v-if="statusData?.backup.manual_status" role="status" aria-live="polite"
+                    class="mt-3 rounded-lg px-3 py-2 text-sm"
+                    :class="statusData.backup.manual_status === 'completed' ? 'bg-green-900/30 text-green-300' : ['failed', 'interrupted'].includes(statusData.backup.manual_status) ? 'bg-red-900/30 text-red-300' : statusData.backup.manual_status === 'completed_with_warnings' ? 'bg-amber-900/30 text-amber-200' : 'bg-tg-n800 text-tg-ink'">
+                    <span v-if="statusData.backup.manual_status === 'queued' && !statusData.scheduler_active">Sync request is queued, but the scheduler is offline and has not confirmed the run.</span>
+                    <span v-else-if="statusData.backup.manual_status === 'queued'">Sync request queued; waiting for the scheduler.</span>
+                    <span v-else-if="statusData.backup.manual_status === 'running'">Manual sync is running. This message updates when it finishes.</span>
+                    <span v-else-if="statusData.backup.manual_status === 'completed'">Last manual sync completed successfully.</span>
+                    <span v-else-if="statusData.backup.manual_status === 'completed_with_warnings'">Last manual sync finished with warnings. Check the backup logs for details.</span>
+                    <span v-else-if="statusData.backup.manual_status === 'failed'">Last manual sync failed. Check the backup logs for details.</span>
+                    <span v-else-if="statusData.backup.manual_status === 'interrupted'">The scheduler restarted before completion; success could not be confirmed.</span>
+                </div>
+                <p v-if="statusRefreshError" role="alert" class="mt-2 text-xs text-amber-300">{{ statusRefreshError }}</p>
             </section>
         </div>
 
@@ -4713,20 +4725,61 @@
                 const showStatusPanel = ref(false)
                 const statusData = ref(null)
                 const statusLoading = ref(false)
+                const statusRefreshError = ref('')
                 const manualBackupSubmitting = ref(false)
+                let manualBackupPollTimer = null
+                let manualBackupPollInFlight = false
+
+                const stopManualBackupPolling = () => {
+                    if (manualBackupPollTimer) {
+                        clearInterval(manualBackupPollTimer)
+                        manualBackupPollTimer = null
+                    }
+                }
+
+                const refreshManualBackupStatus = async () => {
+                    if (!showStatusPanel.value || manualBackupPollInFlight) return
+                    manualBackupPollInFlight = true
+                    try {
+                        const response = await fetch('/api/status', { credentials: 'same-origin' })
+                        if (!response.ok) throw new Error('Status request failed')
+                        statusData.value = await response.json()
+                        statusRefreshError.value = ''
+                        if (!statusData.value.backup.manual_requested) stopManualBackupPolling()
+                    } catch (error) {
+                        statusRefreshError.value = 'Could not refresh sync status; waiting for confirmation.'
+                    } finally {
+                        manualBackupPollInFlight = false
+                    }
+                }
+
+                const startManualBackupPolling = () => {
+                    if (manualBackupPollTimer) return
+                    manualBackupPollTimer = setInterval(() => {
+                        void refreshManualBackupStatus()
+                    }, 5000)
+                }
+
+                const closeStatusPanel = () => {
+                    showStatusPanel.value = false
+                    stopManualBackupPolling()
+                }
 
                 const openStatusPanel = async () => {
                     showStatusPanel.value = true
                     statusLoading.value = true
+                    statusRefreshError.value = ''
                     try {
                         const resp = await fetch('/api/status', { credentials: 'same-origin' })
                         statusData.value = resp.ok ? await resp.json() : null
+                        if (statusData.value?.backup.manual_requested) startManualBackupPolling()
                     } catch (e) {
                         statusData.value = null
                     } finally {
                         statusLoading.value = false
                     }
                 }
+
                 const requestManualBackup = async () => {
                     if (manualBackupSubmitting.value || !statusData.value?.scheduler_active ||
                         statusData.value.backup.in_progress || statusData.value.backup.manual_requested) return
@@ -4739,7 +4792,10 @@
                         const data = await response.json().catch(() => ({}))
                         if (!response.ok) throw new Error(data.detail || 'Could not queue backup')
                         statusData.value.backup.manual_requested = true
-                        showToast('Backup queued')
+                        statusData.value.backup.manual_status = 'queued'
+                        statusRefreshError.value = ''
+                        startManualBackupPolling()
+                        showToast('Sync queued; waiting for scheduler')
                     } catch (error) {
                         showToast(error instanceof Error ? error.message : 'Could not queue backup')
                     } finally {
@@ -6125,6 +6181,7 @@
                     userRole.value = ''
                     currentUsername.value = ''
                     showAdminPanel.value = false
+                    closeStatusPanel()
                     stopStatusPolling()
                     stopHeartbeatTicker()
                 }
@@ -6132,6 +6189,7 @@
                 onUnmounted(() => {
                     stopStatusPolling()
                     stopHeartbeatTicker()
+                    stopManualBackupPolling()
                 })
 
                 // Media Gallery methods (v7.10.0)
@@ -10427,7 +10485,9 @@
                     showStatusPanel,
                     statusData,
                     statusLoading,
+                    statusRefreshError,
                     openStatusPanel,
+                    closeStatusPanel,
                     manualBackupSubmitting,
                     requestManualBackup,
                     formatStatusDate,

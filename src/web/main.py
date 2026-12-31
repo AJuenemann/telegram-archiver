@@ -3207,11 +3207,18 @@ async def get_operator_status(user: UserContext = Depends(require_master)):
             scheduler_active = scheduler_heartbeat is not None and 0 <= time.time() - float(scheduler_heartbeat) <= 90
         except TypeError, ValueError:
             scheduler_active = False
+        manual_backup_status = await db.get_metadata("manual_backup_requested")
         payload: dict = {
             "backup": {
                 "last_run": await db.get_metadata("last_backup_time"),
                 "in_progress": (await db.get_metadata("backup_in_progress")) == "1",
-                "manual_requested": await db.get_metadata("manual_backup_requested") in {"queued", "running"},
+                "manual_requested": manual_backup_status in {"queued", "running"},
+                "manual_status": (
+                    manual_backup_status
+                    if manual_backup_status
+                    in {"queued", "running", "completed", "completed_with_warnings", "failed", "interrupted"}
+                    else None
+                ),
             },
             "scheduler_active": scheduler_active,
             "stats_calculated_at": await db.get_metadata("stats_calculated_at"),

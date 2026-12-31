@@ -1217,7 +1217,7 @@ class TestSchedulerMainLogging:
 class TestManualBackupRequest:
     """Tests for manual backup requests consumed by the live scheduler."""
 
-    async def test_queued_request_runs_and_is_cleared(self):
+    async def test_queued_request_runs_and_persists_success_status(self):
         with patch("src.scheduler.signal.signal"):
             from src.scheduler import BackupScheduler
 
@@ -1231,7 +1231,39 @@ class TestManualBackupRequest:
             scheduler._control_db.get_metadata.assert_awaited_once_with("manual_backup_requested")
             assert [call.args for call in scheduler._control_db.set_metadata.await_args_list] == [
                 ("manual_backup_requested", "running"),
-                ("manual_backup_requested", "0"),
+                ("manual_backup_requested", "completed"),
+            ]
+
+    async def test_manual_backup_failure_is_persisted(self):
+        with patch("src.scheduler.signal.signal"):
+            from src.scheduler import BackupScheduler
+
+            scheduler = BackupScheduler(MagicMock())
+            scheduler._control_db = AsyncMock()
+            scheduler._accounts = [MagicMock()]
+            scheduler._sweep_account = AsyncMock(side_effect=RuntimeError("test failure"))
+
+            await scheduler._run_backup_job(manual=True)
+
+            assert [call.args for call in scheduler._control_db.set_metadata.await_args_list] == [
+                ("manual_backup_requested", "running"),
+                ("manual_backup_requested", "failed"),
+            ]
+
+    async def test_manual_backup_with_gap_fill_errors_persists_warning_status(self):
+        with patch("src.scheduler.signal.signal"):
+            from src.scheduler import BackupScheduler
+
+            scheduler = BackupScheduler(MagicMock())
+            scheduler._control_db = AsyncMock()
+            scheduler._accounts = [MagicMock()]
+            scheduler._sweep_account = AsyncMock(return_value=False)
+
+            await scheduler._run_backup_job(manual=True)
+
+            assert [call.args for call in scheduler._control_db.set_metadata.await_args_list] == [
+                ("manual_backup_requested", "running"),
+                ("manual_backup_requested", "completed_with_warnings"),
             ]
 
     async def test_queued_request_waits_for_current_backup(self):

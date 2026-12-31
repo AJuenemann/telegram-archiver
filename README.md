@@ -797,7 +797,9 @@ docker compose exec telegram-backup python -m src fill-gaps
 
 The Admin status panel's **Sync now** button queues a one-time backup on the
 running scheduler, reusing its Telegram connection. Avoid running the CLI
-backup command at the same time; it runs in a separate process.
+backup command at the same time; it runs in a separate process. The panel
+shows when the request is queued, running, completed, interrupted, or finished
+with errors.
 
 > **Imported forum chats and topics.** Telegram Desktop exports (HTML *and*
 > JSON) carry no forum-topic metadata, so imported forum messages all land in
